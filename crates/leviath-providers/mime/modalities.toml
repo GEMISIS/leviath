@@ -8,7 +8,7 @@
 # overwrites. A model no row matches falls to the name heuristic in
 # `mime_tables`, which is the floor these rows lift.
 
-read_on = "2026-11-23"
+read_on = "2026-12-07"
 
 [[modality]]
 provider = "anthropic"
@@ -48,6 +48,27 @@ source = "openrouter"
 [[modality]]
 provider = "anthropic"
 prefix = "claude-haiku-5-5"
+input = ["text/*", "image/*", "application/pdf"]
+output = ["text/*"]
+source = "openrouter"
+
+[[modality]]
+provider = "anthropic"
+prefix = "claude-mythos-5"
+input = ["text/*", "image/*", "application/pdf"]
+output = ["text/*"]
+source = "openrouter"
+
+[[modality]]
+provider = "anthropic"
+prefix = "claude-mythos-5-1"
+input = ["text/*", "image/*", "application/pdf"]
+output = ["text/*"]
+source = "openrouter"
+
+[[modality]]
+provider = "anthropic"
+prefix = "claude-mythos-5-2"
 input = ["text/*", "image/*", "application/pdf"]
 output = ["text/*"]
 source = "openrouter"
@@ -707,6 +728,13 @@ source = "openrouter"
 provider = "openai"
 prefix = "gpt-5.5-pro"
 input = ["text/*", "image/*", "application/pdf"]
+output = ["text/*"]
+source = "openrouter"
+
+[[modality]]
+provider = "openai"
+prefix = "gpt-5.6-cyber"
+input = ["text/*", "image/*"]
 output = ["text/*"]
 source = "openrouter"
 
