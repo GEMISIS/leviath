@@ -15,6 +15,9 @@ same list.
 
 ### Fixed
 
+- **Security.** serde_json is 1.0.157, past RUSTSEC-2026-0649, RUSTSEC-2026-0650 and
+  RUSTSEC-2026-0659: parsing untrusted JSON into a `Value` could overflow the stack. serde,
+  serde_core, serde_derive and pin-project-lite move off versions crates.io has yanked.
 - GPT-6 models on the `openai` provider have their real limits: 922,000 input and 128,000 output
   tokens. They were sized at 8192 and 4096, so a run that reached one, often by failing over from
   another provider, stopped with "Token limit exceeded". They also take a stage's reasoning
