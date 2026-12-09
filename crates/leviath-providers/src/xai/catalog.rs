@@ -56,7 +56,11 @@ pub(crate) const CATALOG: &[(&str, &str)] = &[
 /// low would silently truncate.
 pub(crate) const MODELS: &[Row] = &[
     Row {
-        matches: &[Match::Prefix("grok-4.6"), Match::Prefix("grok-4.5")],
+        matches: &[
+            Match::Prefix("grok-4.7"),
+            Match::Prefix("grok-4.6"),
+            Match::Prefix("grok-4.5"),
+        ],
         temperature: true,
         tools: true,
         context: 500_000,
@@ -78,7 +82,7 @@ pub(crate) const MODELS: &[Row] = &[
         output: 128_000,
     },
     Row {
-        matches: &[Match::Prefix("grok-build")],
+        matches: &[Match::Prefix("grok-build"), Match::Prefix("grok-code-fast")],
         temperature: true,
         tools: true,
         context: 256_000,
@@ -509,6 +513,11 @@ mod tests {
     #[test]
     fn the_table_sizes_each_family_and_effort_is_per_model() {
         assert_eq!(table_capabilities("grok-4.6").max_context_tokens, 500_000);
+        assert_eq!(table_capabilities("grok-4.7").max_context_tokens, 500_000);
+        assert_eq!(
+            table_capabilities("grok-code-fast-1").max_context_tokens,
+            256_000
+        );
         assert_eq!(table_capabilities("grok-4.3").max_context_tokens, 1_000_000);
         assert!(!table_capabilities("grok-4.20-multi-agent-0309").supports_tools);
         assert_eq!(

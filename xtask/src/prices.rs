@@ -58,6 +58,9 @@
 //!
 //! `--check` prints the diff and exits 1 if the file would change, touching
 //! nothing. A network failure exits 2, also touching nothing.
+//!
+//! `--windows` is a different question asked of the same two sources: whether
+//! the compiled context windows match them. See [`model_windows`].
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -118,6 +121,8 @@ pub enum PricesMode {
     Write,
     /// Fetch, merge, print the diff, and fail if the file would change.
     Check,
+    /// Check the compiled context windows and leave the price table alone.
+    Windows,
 }
 
 impl PricesMode {
@@ -126,7 +131,10 @@ impl PricesMode {
         match args.first().map(String::as_str) {
             None => Ok(Self::Write),
             Some("--check") => Ok(Self::Check),
-            Some(other) => anyhow::bail!("Unknown `prices` argument: '{other}'. Try `--check`."),
+            Some("--windows") => Ok(Self::Windows),
+            Some(other) => {
+                anyhow::bail!("Unknown `prices` argument: '{other}'. Try `--check` or `--windows`.")
+            }
         }
     }
 }
@@ -991,8 +999,6 @@ pub fn run_with(mode: PricesMode, fetch: Fetch, path: &Path, today: &str) -> Res
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let existing = parse_table(&text)?;
     let openrouter = parse_openrouter(&fetch(OPENROUTER_URL)?)?;
-    // Fetched once and read twice: the prices below and the windows further
-    // down come out of the same document.
     let litellm_body = fetch(LITELLM_URL)?;
     let litellm = parse_litellm(&litellm_body)?;
     let mut merged = merge(&existing, &openrouter, &litellm, today)?;
@@ -1023,15 +1029,6 @@ pub fn run_with(mode: PricesMode, fetch: Fetch, path: &Path, today: &str) -> Res
     for line in codex_catalog::drift(&codex_ids()?, &openrouter) {
         println!("? {line}");
     }
-    // And the context windows, which rot the same way and more quietly: a row
-    // that is too small fails nothing, it just sizes every region for a
-    // fraction of the window the run has.
-    for (label, vendor, source) in WINDOW_TABLES {
-        let windows = model_windows::parse_litellm_windows(&litellm_body, vendor)?;
-        for line in model_windows::drift(label, &model_windows::parse_rows(source)?, &windows) {
-            println!("? {line}");
-        }
-    }
     for line in stale_unit_rows(&existing, today) {
         println!("? {line}");
     }
@@ -1060,7 +1057,7 @@ pub fn run_with(mode: PricesMode, fetch: Fetch, path: &Path, today: &str) -> Res
     }
     let count = merged.changes.len() + unit_changes.len();
     match mode {
-        PricesMode::Check => anyhow::bail!(
+        PricesMode::Check | PricesMode::Windows => anyhow::bail!(
             "{} would change ({count} rows); run `cargo xtask prices`",
             path.display()
         ),
@@ -1077,36 +1074,6 @@ pub fn run_with(mode: PricesMode, fetch: Fetch, path: &Path, today: &str) -> Res
     }
 }
 
-/// The provider tables whose windows are checked, as (label, LiteLLM
-/// provider, source).
-///
-/// The two that carry OpenAI's models, and xAI's and Meta's. Another vendor's
-/// table is checked the same way the day somebody adds its published windows
-/// to the comparison; reporting on a vendor nothing is compared against would
-/// be noise.
-const WINDOW_TABLES: &[(&str, &str, &str)] = &[
-    (
-        "openai",
-        "openai",
-        include_str!("../../crates/leviath-providers/src/openai.rs"),
-    ),
-    (
-        "codex",
-        "openai",
-        include_str!("../../crates/leviath-providers/src/codex/catalog.rs"),
-    ),
-    (
-        "xai",
-        "xai",
-        include_str!("../../crates/leviath-providers/src/xai/catalog.rs"),
-    ),
-    (
-        "meta",
-        "meta",
-        include_str!("../../crates/leviath-providers/src/meta.rs"),
-    ),
-];
-
 /// The Codex catalog's model ids, read from the shipped source.
 fn codex_ids() -> Result<Vec<String>> {
     codex_catalog::catalog_ids(include_str!(
@@ -1114,15 +1081,19 @@ fn codex_ids() -> Result<Vec<String>> {
     ))
 }
 
-/// Entry point for `cargo xtask prices [--check]`.
+/// Entry point for `cargo xtask prices [--check | --windows]`.
 ///
 /// A network failure exits 2 here rather than through `main`'s exit 1, so a
 /// workflow can tell "could not check" from "the table is wrong".
 pub fn run(mode: PricesMode) -> Result<()> {
     let path = fetch::workspace_root().join(RATES_FILE);
     let http: Fetch = |url| fetch::http(url, "leviath-xtask-prices");
-    match run_with(mode, http, &path, &fetch::today()) {
-        Ok(_) => Ok(()),
+    let result = match mode {
+        PricesMode::Windows => model_windows::run_with(http, LITELLM_URL, OPENROUTER_URL),
+        _ => run_with(mode, http, &path, &fetch::today()).map(drop),
+    };
+    match result {
+        Ok(()) => Ok(()),
         Err(err) if is_network_error(&err) => {
             eprintln!("prices: {err}");
             std::process::exit(2);
@@ -1142,7 +1113,7 @@ pub mod fetch;
 #[path = "codex_catalog.rs"]
 pub mod codex_catalog;
 
-/// The context-window check, fed by the same fetch again.
+/// The context-window check, read from the same two sources.
 #[path = "model_windows.rs"]
 pub mod model_windows;
 

@@ -13,6 +13,25 @@ same list.
 
 ## Unreleased
 
+### Fixed
+
+- **Security.** serde_json is 1.0.157, past RUSTSEC-2026-0649, RUSTSEC-2026-0650 and
+  RUSTSEC-2026-0659: parsing untrusted JSON into a `Value` could overflow the stack. serde,
+  serde_core and serde_derive are 1.0.228 and pin-project-lite is 0.2.19, off the versions
+  crates.io has yanked. serde 1.0.230 is held back: its derive no longer marks the impls it
+  generates as derived, so the 100% coverage gate counts them.
+- GPT-6 models on the `openai` provider have their real limits: 922,000 input and 128,000 output
+  tokens. They were sized at 8192 and 4096, so a run that reached one, often by failing over from
+  another provider, stopped with "Token limit exceeded". They also take a stage's reasoning
+  effort now.
+- A model OpenAI serves that this build does not name is sized at 272,000 input and 128,000
+  output tokens, where it was 8192 and 4096.
+- Other limits corrected against the vendors' published figures: GPT-4o, o1, the GPT-5 chat
+  snapshots, `gpt-5.6-cyber`, Claude Opus 4.5 and Sonnet 4.5 and older Claude 4 models (200,000,
+  where they were 1,000,000), Grok 4.7 and Grok Code Fast, and Muse Ember.
+- The weekly table refresh fails when a published model has no built-in limits or the wrong
+  ones (`cargo xtask prices --windows`).
+
 ### Changed
 
 - Dates and the local time zone come from the `time` crate, and `chrono` is no longer a

@@ -193,6 +193,9 @@ fn media_models_take_what_their_endpoints_take_and_chat_carries_audio_and_video(
         ["audio/wav"]
     );
     assert!(!provider.capabilities("muse-image-1.0").supports_tools);
+    let ember = table_capabilities("muse-ember-1.1");
+    assert_eq!(ember.max_context_tokens, 1_048_576);
+    assert_eq!(ember.max_output_tokens, 524_288);
     assert_eq!(table_capabilities("llama-9"), FALLBACK_CAPABILITIES);
 }
 

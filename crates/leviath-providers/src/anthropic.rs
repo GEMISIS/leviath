@@ -354,7 +354,7 @@ pub(crate) const CATALOG: &[(&str, &str)] = &[
 
 /// What this build knows about Anthropic's models, most specific first.
 ///
-/// The generic Claude 4.x row at the bottom catches older 4.5 snapshots; it
+/// The generic Claude 4.x row at the bottom catches older snapshots; it
 /// must stay below `claude-opus-4-8` and friends, which it would otherwise
 /// swallow with the wrong output limit.
 pub(crate) const MODELS: &[Row] = &[
@@ -383,11 +383,12 @@ pub(crate) const MODELS: &[Row] = &[
         context: 1_000_000,
         output: 128_000,
     },
-    // Fable 5 / Mythos 5: top-tier, 1M context, 128K output, no temperature.
+    // Fable 5 / Mythos: top-tier, 1M context, 128K output, no temperature.
     Row {
         matches: &[
             Match::Contains("claude-fable-5"),
             Match::Contains("claude-mythos-5"),
+            Match::Contains("claude-mythos-preview"),
         ],
         temperature: false,
         tools: true,
@@ -407,14 +408,10 @@ pub(crate) const MODELS: &[Row] = &[
     },
     // Opus 4.6 and Sonnet 4.6: 1M context, 128K output, temperature supported.
     Row {
-        matches: &[Match::Contains("claude-opus-4-6")],
-        temperature: true,
-        tools: true,
-        context: 1_000_000,
-        output: 128_000,
-    },
-    Row {
-        matches: &[Match::Contains("claude-sonnet-4-6")],
+        matches: &[
+            Match::Contains("claude-opus-4-6"),
+            Match::Contains("claude-sonnet-4-6"),
+        ],
         temperature: true,
         tools: true,
         context: 1_000_000,
@@ -428,7 +425,18 @@ pub(crate) const MODELS: &[Row] = &[
         context: 200_000,
         output: 64_000,
     },
-    // Generic Claude 4.x fallback (e.g. older 4.5 snapshots).
+    // Opus 4.5 and Sonnet 4.5: 200K context, 64K output.
+    Row {
+        matches: &[
+            Match::Contains("claude-opus-4-5"),
+            Match::Contains("claude-sonnet-4-5"),
+        ],
+        temperature: false,
+        tools: true,
+        context: 200_000,
+        output: 64_000,
+    },
+    // Generic Claude 4.x fallback (older snapshots), all 200K models.
     Row {
         matches: &[
             Match::Contains("claude-opus-4"),
@@ -437,7 +445,7 @@ pub(crate) const MODELS: &[Row] = &[
         ],
         temperature: false,
         tools: true,
-        context: 1_000_000,
+        context: 200_000,
         output: 32_768,
     },
 ];
@@ -2574,8 +2582,15 @@ mod tests {
         // Uses generic claude-4.x fallback (not matching specific model patterns above)
         let caps = provider.builtin_capabilities("claude-haiku-4");
         assert!(!caps.supports_temperature);
-        assert_eq!(caps.max_context_tokens, 1_000_000);
+        assert_eq!(caps.max_context_tokens, 200_000);
         assert_eq!(caps.max_output_tokens, 32_768);
+        for model in ["claude-opus-4-5", "claude-sonnet-4-5-20250929"] {
+            let caps = provider.builtin_capabilities(model);
+            assert_eq!(caps.max_context_tokens, 200_000, "{model}");
+            assert_eq!(caps.max_output_tokens, 64_000, "{model}");
+        }
+        let preview = provider.builtin_capabilities("claude-mythos-preview");
+        assert_eq!(preview.max_context_tokens, 1_000_000);
     }
 
     #[test]

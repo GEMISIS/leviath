@@ -86,6 +86,14 @@ pub(crate) const CATALOG: &[(&str, &str)] = &[
 /// Spark convention and matches LiteLLM's entry. OpenRouter's 943 718 is a
 /// gateway figure, and a listing that carries one still corrects this.
 pub(crate) const MODELS: &[Row] = &[
+    // Muse Ember publishes both figures (dev.meta.ai `/docs/muse-ember`).
+    Row {
+        matches: &[Match::Prefix("muse-ember")],
+        temperature: true,
+        tools: true,
+        context: 1_048_576,
+        output: 524_288,
+    },
     Row {
         matches: &[Match::Prefix("muse-spark"), Match::Prefix("muse-wonder")],
         temperature: true,
