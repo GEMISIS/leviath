@@ -170,3 +170,29 @@ jobs:
           if [ "$AUTO_MERGE" = true ]; then
             gh pr merge "$branch" --auto --rebase
           fi
+
+  # The compiled context windows live in Rust source, so nothing here writes
+  # them: this job goes red when a published model has no row or is sized
+  # wrongly, and a person fixes the table. It is its own job so a finding
+  # never holds back a table refresh above.
+  windows:
+    name: Check model context windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: tables-refresh
+
+      - name: Check the windows
+        run: |
+          set +e
+          cargo xtask prices --windows
+          rc=$?
+          # Exit 2 is "could not reach a source": nothing to alarm about.
+          if [ "$rc" -eq 2 ]; then
+            exit 0
+          fi
+          exit "$rc"

@@ -54,6 +54,7 @@ fn bpe_for(model: &str) -> &'static CoreBPE {
         return tiktoken_rs::o200k_harmony_singleton();
     }
     let o200k = model.starts_with("gpt-5")
+        || model.starts_with("gpt-6")
         || model == "gpt-4.1"
         || model.starts_with("gpt-4.1-")
         || model.starts_with("gpt-4.5-")
@@ -172,6 +173,16 @@ mod tests {
     /// tiktoken-rs's own table would have picked, `gpt-2` excepted. The
     /// comparison is by pointer: the singletons are the encodings.
     ///
+    /// A family newer than tiktoken's own table is counted like the one
+    /// before it.
+    #[test]
+    fn gpt_6_is_counted_with_o200k() {
+        assert!(std::ptr::eq(
+            bpe_for("gpt-6.1-sol"),
+            tiktoken_rs::o200k_base_singleton()
+        ));
+    }
+
     /// The point of `bpe_for` is what it does NOT reference, so the test
     /// binary is where tiktoken's full table gets to be consulted.
     #[test]

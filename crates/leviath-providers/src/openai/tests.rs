@@ -120,8 +120,78 @@ fn the_table_sizes_each_family() {
         provider
             .builtin_capabilities("totally-unknown")
             .max_context_tokens,
-        ModelCapabilities::default().max_context_tokens
+        272_000
     );
+}
+
+/// Every model id the OpenAI API publishes limits for, by family: the input
+/// window and the output cap.
+#[test]
+fn each_published_family_has_its_own_limits() {
+    let provider = OpenAIProvider::new(client(), "k".to_string());
+    let published: &[(&[&str], usize, usize)] = &[
+        (
+            &[
+                "gpt-6-sol",
+                "gpt-6-astra",
+                "gpt-6-luna",
+                "gpt-6.1-sol",
+                "gpt-6.1-terra",
+                "gpt-6.2-sol",
+                "gpt-6.2-astra",
+                "daybreak-blue-latest",
+                "gpt-daybreak-blue-latest",
+            ],
+            922_000,
+            128_000,
+        ),
+        (
+            &[
+                "chat-latest",
+                "gpt-5.6-cyber",
+                "daybreak-red-latest",
+                "gpt-daybreak-red-latest",
+            ],
+            272_000,
+            128_000,
+        ),
+        (
+            &["gpt-5-chat-latest", "gpt-5.3-chat-latest"],
+            128_000,
+            16_384,
+        ),
+        (
+            &["gpt-4o", "gpt-4o-mini", "gpt-audio", "gpt-audio-1.5"],
+            128_000,
+            16_384,
+        ),
+        (&["o1", "o1-pro"], 200_000, 100_000),
+        (&["gpt-4-turbo", "gpt-4-1106-preview"], 128_000, 4_096),
+        (&["gpt-4", "gpt-4-0613"], 8_192, 4_096),
+        (&["gpt-3.5-turbo"], 16_385, 4_096),
+        (&["computer-use-preview"], 8_192, 1_024),
+    ];
+    for (models, context, output) in published {
+        for model in *models {
+            let caps = provider.builtin_capabilities(model);
+            assert_eq!(caps.max_context_tokens, *context, "{model}");
+            assert_eq!(caps.max_output_tokens, *output, "{model}");
+        }
+    }
+    assert!(
+        !provider
+            .builtin_capabilities("gpt-6.1-sol")
+            .supports_temperature
+    );
+}
+
+/// A model Codex serves is one OpenAI's own API serves too, so a family added
+/// to that catalog has a row here and not the unknown-model answer.
+#[test]
+fn every_codex_model_has_a_row_here() {
+    for id in crate::codex::catalog::ids() {
+        assert!(crate::capabilities::find(MODELS, id).is_some(), "{id}");
+    }
 }
 
 #[test]
@@ -796,6 +866,10 @@ fn effort_goes_to_reasoning_models_only() {
     assert_eq!(
         provider.effort_extra("o4-mini", Effort::High),
         serde_json::json!({ "reasoning": { "effort": "high" } })
+    );
+    assert_eq!(
+        provider.effort_extra("gpt-6.1-sol", Effort::Medium),
+        serde_json::json!({ "reasoning": { "effort": "medium" } })
     );
     for model in ["gpt-4.1", "gpt-5-chat-latest", "gpt-5-pro"] {
         assert!(

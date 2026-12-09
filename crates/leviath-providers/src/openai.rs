@@ -16,7 +16,7 @@
 pub(crate) mod media;
 
 use crate::capabilities::{Match, Row};
-use crate::provider::ModelCapabilities;
+use crate::provider::{LimitsSource, ModelCapabilities};
 use crate::responses::Dialect;
 #[cfg(feature = "openai")]
 use {
@@ -139,17 +139,33 @@ fn is_o_series(model_key: &str) -> bool {
 }
 
 /// Whether `model` reasons, and so hands back an encrypted chain of thought
-/// worth replaying: the o-series and the GPT-5 family, but not its `chat`
-/// variants, which do not reason.
+/// worth replaying: the o-series and the GPT-5 and GPT-6 families, but not
+/// their `chat` variants, which do not reason.
 #[cfg(feature = "openai")]
 fn reasons(model: &str) -> bool {
-    (is_o_series(model) || model.starts_with("gpt-5")) && !model.contains("chat")
+    (is_o_series(model) || model.starts_with("gpt-5") || model.starts_with("gpt-6"))
+        && !model.contains("chat")
 }
 
 /// What [`MODELS`] says about `model`, for a caller with no provider in hand.
 pub(crate) fn table_capabilities(model: &str) -> ModelCapabilities {
-    crate::capabilities::lookup(MODELS, model, ModelCapabilities::default())
+    crate::capabilities::lookup(MODELS, model, FALLBACK_CAPABILITIES)
 }
+
+/// The answer for a model this build does not name.
+///
+/// Sized for a current model, because that is what an unnamed id usually is: a
+/// family newer than this build. A small answer here refuses its prompts
+/// before they are sent.
+const FALLBACK_CAPABILITIES: ModelCapabilities = ModelCapabilities {
+    supports_temperature: true,
+    supports_streaming: true,
+    supports_tools: true,
+    supports_system_prompt: true,
+    max_context_tokens: 272_000,
+    max_output_tokens: 128_000,
+    limits_source: LimitsSource::Builtin,
+};
 
 /// The models this build names when the listing cannot be read, as
 /// `(id, display name)`.
@@ -165,9 +181,9 @@ pub(crate) const CATALOG: &[(&str, &str)] = &[
 /// `gpt-5.5` sits above the `gpt-5` family row because it is the one member
 /// that refuses a temperature (verified against the API: it takes only its
 /// default and rejects any other value outright), and `gpt-4.1` above the
-/// implicit `gpt-4` default because its window is eight times larger.
+/// `gpt-4` row because its window is far larger.
 ///
-/// The 1,050,000-token models (5.4, 5.5, 5.6) are sized at 922,000: on the
+/// The 1,050,000-token models (5.4, 5.5, 5.6, 6) are sized at 922,000: on the
 /// Responses API the prompt and the reply share that budget, whatever the
 /// model's nominal window, so a region sized past it is a refused request.
 /// Azure publishes the same numbers for its deployments.
@@ -188,6 +204,36 @@ pub(crate) const MODELS: &[Row] = &[
         tools: false,
         context: 32_000,
         output: 4_096,
+    },
+    // GPT-6, every tier: a 1,050,000 window less the 128,000 reply.
+    Row {
+        matches: &[Match::Prefix("gpt-6"), Match::Contains("daybreak-blue")],
+        temperature: false,
+        tools: true,
+        context: 922_000,
+        output: 128_000,
+    },
+    // Members of a large family that take the smaller input window.
+    Row {
+        matches: &[
+            Match::Prefix("gpt-5.6-cyber"),
+            Match::Contains("daybreak-red"),
+            Match::Prefix("chat-latest"),
+            Match::Prefix("gpt-chat-latest"),
+        ],
+        temperature: false,
+        tools: true,
+        context: 272_000,
+        output: 128_000,
+    },
+    // The non-reasoning chat snapshots, ahead of the family rows they share a
+    // prefix with.
+    Row {
+        matches: &[Match::PrefixAnd("gpt-5", "-chat")],
+        temperature: true,
+        tools: true,
+        context: 128_000,
+        output: 16_384,
     },
     Row {
         matches: &[Match::Prefix("gpt-5.5")],
@@ -239,9 +285,49 @@ pub(crate) const MODELS: &[Row] = &[
         context: 1_047_576,
         output: 32_768,
     },
+    Row {
+        matches: &[Match::Prefix("gpt-4o"), Match::Prefix("gpt-audio")],
+        temperature: true,
+        tools: true,
+        context: 128_000,
+        output: 16_384,
+    },
+    Row {
+        matches: &[Match::Prefix("gpt-4-turbo"), Match::Prefix("gpt-4-1106")],
+        temperature: true,
+        tools: true,
+        context: 128_000,
+        output: 4_096,
+    },
+    // After every longer `gpt-4` prefix above.
+    Row {
+        matches: &[Match::Prefix("gpt-4")],
+        temperature: true,
+        tools: true,
+        context: 8_192,
+        output: 4_096,
+    },
+    Row {
+        matches: &[Match::Prefix("gpt-3.5")],
+        temperature: true,
+        tools: true,
+        context: 16_385,
+        output: 4_096,
+    },
+    Row {
+        matches: &[Match::Prefix("computer-use")],
+        temperature: false,
+        tools: true,
+        context: 8_192,
+        output: 1_024,
+    },
     // o-series reasoning models: no temperature.
     Row {
-        matches: &[Match::Prefix("o3"), Match::Prefix("o4")],
+        matches: &[
+            Match::Prefix("o1"),
+            Match::Prefix("o3"),
+            Match::Prefix("o4"),
+        ],
         temperature: false,
         tools: true,
         context: 200_000,

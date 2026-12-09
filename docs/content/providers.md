@@ -87,9 +87,9 @@ lev models list --all                        # every provider, even unconfigured
 > listing read, `lev validate` flags an unrecognized string with an `unknown-model` warning, never
 > an error, and the string is still sent to the provider exactly as written. Once a provider's
 > listing has been read, a model it does not carry is an `unserved-model` error instead, because
-> the provider has said outright what it serves. Locally an unrecognized model gets conservative
-> capability assumptions: 128K context and 8192 output on OpenRouter, 8192 context and 4096 output
-> elsewhere.
+> the provider has said outright what it serves. Locally an unrecognized model gets assumed limits:
+> 272,000 input and 128,000 output on OpenAI, 128K context and 8192 output on OpenRouter. Set
+> `[model_capabilities."<model>"]` when yours differ.
 
 ### Dated and rotating identifiers
 

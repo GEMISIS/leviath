@@ -1,79 +1,204 @@
-//! Whether the compiled context windows still match what the vendors publish.
+//! `cargo xtask prices --windows` - whether every published model gets the
+//! context window and output cap the compiled tables give it.
 //!
-//! Every provider carries a `MODELS: &[Row]` table of context and output
-//! limits. Those numbers are load-bearing in a way a reader would not guess:
-//! percentage region budgets resolve once at spawn against
-//! `max_context_tokens`, so a row that is too small silently sizes every
-//! region for a fraction of the window the run actually has, for the whole
-//! run, with nothing failing and nothing said.
+//! Each provider carries a `MODELS: &[Row]` table, and the first row that
+//! recognises a model name sizes it. Those numbers are load-bearing:
+//! percentage region budgets resolve against `max_context_tokens` at spawn,
+//! and a prompt over it is refused before it is sent. A model with no row gets
+//! its provider's unknown-model answer, so the check walks the published
+//! models, not the rows: a new family is a finding the week it is published.
 //!
-//! That is exactly how it went wrong. `gpt-5.5` sat at 400,000 on the Codex
-//! route against a published 1,050,000, and `gpt-5.6` had no OpenAI row at all
-//! so it fell through to the `gpt-5` family's 400,000 against a published
-//! 922,000. Both were found by hand, months after the models shipped.
+//! The command reports and fails. It writes nothing, because the tables are
+//! Rust source.
 //!
-//! So this rides along on the fetch `prices` already makes. It reports and
-//! never writes: these live in Rust source, and a tool that rewrites source
-//! is a much larger promise than one that rewrites a TOML table.
+//! ## Sources
+//!
+//! LiteLLM's `model_prices_and_context_window.json` publishes each model's
+//! input window and output cap. OpenRouter lists a new model sooner but only
+//! its total window, so a model LiteLLM does not know yet is a finding when no
+//! row recognises it or the row is larger than that total.
 //!
 //! ## Which number belongs in the field
 //!
-//! `ModelCapabilities::max_context_tokens` is documented as the maximum
-//! *input* tokens, so LiteLLM's `max_input_tokens` is the like-for-like
-//! figure. OpenRouter's `context_length` is the whole window and is larger by
-//! exactly the output allowance - 922,000 + 128,000 = 1,050,000 for the
-//! gpt-5.6 family - which is the arithmetic that says the two sources agree
-//! rather than disagreeing.
+//! `ModelCapabilities::max_context_tokens` is the maximum *input* tokens, so
+//! LiteLLM's `max_input_tokens` is the like-for-like figure. OpenRouter's
+//! `context_length` is the whole window: 1,050,000 for a model that takes
+//! 922,000 in and 128,000 out.
 
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 
+use super::codex_catalog;
+use super::fetch::Fetch;
+
 /// What a vendor publishes for one model: input window, output cap.
 pub type Windows = BTreeMap<String, (u64, u64)>;
+
+/// What OpenRouter publishes for one model: the whole window.
+pub type Totals = BTreeMap<String, u64>;
+
+/// One of the runtime's `Match` patterns, read from source.
+#[derive(Debug, PartialEq)]
+pub enum Pattern {
+    /// `Match::Prefix`.
+    Prefix(String),
+    /// `Match::Contains`.
+    Contains(String),
+    /// `Match::PrefixAnd`.
+    PrefixAnd(String, String),
+}
+
+impl Pattern {
+    /// The runtime's `Match::hits`.
+    fn hits(&self, model: &str) -> bool {
+        match self {
+            Self::Prefix(p) => model.starts_with(p.as_str()),
+            Self::Contains(c) => model.contains(c.as_str()),
+            Self::PrefixAnd(p, c) => model.starts_with(p.as_str()) && model.contains(c.as_str()),
+        }
+    }
+}
 
 /// One `Row` from a provider's compiled table.
 #[derive(Debug, PartialEq)]
 pub struct Row {
-    /// The model-name prefixes this row answers for.
-    pub prefixes: Vec<String>,
+    /// Any of these recognises the model.
+    pub patterns: Vec<Pattern>,
     /// `max_context_tokens`: the input window.
     pub context: u64,
     /// `max_output_tokens`.
     pub output: u64,
 }
 
-/// The windows LiteLLM publishes for one provider's chat models, named as
+/// A difference from the published figure that is right as it stands:
+/// `(table, model, context, output, why)`.
+///
+/// `context` and `output` are the table's figures, so the entry stops applying
+/// the day the row moves and the check speaks again.
+type Accepted = (&'static str, &'static str, u64, u64, &'static str);
+
+/// The API's input window for the 1,050,000-token models, where LiteLLM
+/// publishes the whole window.
+const SHARED: &str = "1,050,000 is the whole window; the reply shares it";
+/// What the Codex route reports for itself.
+const CODEX_ROUTE: &str = "the Codex route reports an 872,000 whole window (measured)";
+/// LiteLLM publishes the whole window of a model whose input is smaller.
+const WHOLE: &str = "LiteLLM publishes the whole window, not the input window";
+
+/// Every accepted difference.
+const ACCEPTED: &[Accepted] = &[
+    ("openai", "gpt-5.4", 922_000, 128_000, SHARED),
+    ("openai", "gpt-5.4-pro", 922_000, 128_000, SHARED),
+    ("openai", "gpt-5.5", 922_000, 128_000, SHARED),
+    ("openai", "gpt-5.5-pro", 922_000, 128_000, SHARED),
+    ("codex", "gpt-5.5", 922_000, 128_000, SHARED),
+    ("openai", "gpt-5-pro", 272_000, 128_000, WHOLE),
+    ("openai", "gpt-5.1-codex", 272_000, 128_000, WHOLE),
+    ("openai", "gpt-5.1-codex-max", 272_000, 128_000, WHOLE),
+    ("openai", "gpt-5.1-codex-mini", 272_000, 128_000, WHOLE),
+    ("codex", "gpt-6.1-sol", 744_000, 128_000, CODEX_ROUTE),
+    ("codex", "gpt-6.1-terra", 744_000, 128_000, CODEX_ROUTE),
+    ("codex", "gpt-6-astra", 744_000, 128_000, CODEX_ROUTE),
+    ("codex", "gpt-6-sol", 744_000, 128_000, CODEX_ROUTE),
+    ("codex", "gpt-6-luna", 744_000, 128_000, CODEX_ROUTE),
+    ("codex", "gpt-5.6-sol", 744_000, 128_000, CODEX_ROUTE),
+    ("codex", "gpt-5.6-terra", 744_000, 128_000, CODEX_ROUTE),
+    ("codex", "gpt-5.6-luna", 744_000, 128_000, CODEX_ROUTE),
+    (
+        "xai",
+        "grok-build-latest",
+        256_000,
+        64_000,
+        "xAI's docs give no figure for the alias",
+    ),
+];
+
+/// Model names that are listed under a vendor and not served by its API: open
+/// weights, and a pairing only a gateway sells.
+const NOT_SERVED: &[&str] = &["gpt-oss", "llama", "muse-glimmer", "gpt-5.4-image"];
+
+/// Whether `id` is a dated snapshot, which its undated name already covers.
+fn is_snapshot(id: &str) -> bool {
+    let mut run = 0;
+    let mut parts = Vec::new();
+    for c in id.chars().chain(std::iter::once('-')) {
+        if c.is_ascii_digit() {
+            run += 1;
+        } else {
+            parts.push(run);
+            run = 0;
+        }
+    }
+    parts.contains(&8) || parts.windows(3).any(|w| w == [4, 2, 2])
+}
+
+/// Whether `id` is a model the vendor's API serves under that name.
+fn is_checked(id: &str) -> bool {
+    !id.contains(':')
+        && !id.contains('/')
+        && !is_snapshot(id)
+        && !NOT_SERVED.iter().any(|p| id.starts_with(p))
+}
+
+/// The windows LiteLLM publishes for one provider's language models, named as
 /// LiteLLM's `litellm_provider` names it.
 pub fn parse_litellm_windows(body: &str, provider: &str) -> Result<Windows> {
     let doc: serde_json::Value = serde_json::from_str(body).context("LiteLLM: not JSON")?;
     let entries = doc.as_object().context("LiteLLM: not an object")?;
     let mut out = Windows::new();
     for (key, entry) in entries {
-        if entry
-            .get("litellm_provider")
-            .and_then(serde_json::Value::as_str)
-            != Some(provider)
-            || entry.get("mode").and_then(serde_json::Value::as_str) != Some("chat")
-            || key.contains(':')
+        let text = |name: &str| entry.get(name).and_then(serde_json::Value::as_str);
+        if text("litellm_provider") != Some(provider)
+            || !matches!(text("mode"), Some("chat" | "responses"))
         {
             continue;
         }
-        let id = match key.split_once('/') {
-            None => key.as_str(),
-            Some((_, rest)) if !rest.contains('/') => rest,
-            Some(_) => continue,
-        };
+        let id = key
+            .strip_prefix(provider)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .unwrap_or(key);
         let field = |name: &str| entry.get(name).and_then(serde_json::Value::as_u64);
-        if let (Some(input), Some(output)) = (field("max_input_tokens"), field("max_output_tokens"))
-        {
+        if let (true, Some(input), Some(output)) = (
+            is_checked(id),
+            field("max_input_tokens"),
+            field("max_output_tokens"),
+        ) {
             out.insert(id.to_string(), (input, output));
         }
+    }
+    if out.is_empty() {
+        anyhow::bail!("LiteLLM: no windows for '{provider}'");
     }
     Ok(out)
 }
 
-/// The `Row` literals in a provider's source.
+/// The whole windows OpenRouter lists under `vendor/`.
+///
+/// Anthropic's versions are spelled there with a dot where the API id has a
+/// dash, so those are put back.
+pub fn parse_openrouter_totals(body: &str, vendor: &str) -> Result<Totals> {
+    let doc: serde_json::Value = serde_json::from_str(body).context("OpenRouter: not JSON")?;
+    let models = doc
+        .get("data")
+        .and_then(serde_json::Value::as_array)
+        .context("OpenRouter: no data array")?;
+    let prefix = format!("{vendor}/");
+    Ok(models
+        .iter()
+        .filter_map(|model| {
+            let id = model.get("id")?.as_str()?.strip_prefix(&prefix)?;
+            let total = model.get("context_length")?.as_u64()?;
+            let id = match vendor {
+                "anthropic" => id.replace('.', "-"),
+                _ => id.to_string(),
+            };
+            is_checked(&id).then_some((id, total))
+        })
+        .collect())
+}
+
+/// The `Row` literals in a provider's source, in table order.
 ///
 /// Read from the text rather than linked, for the reason `codex_catalog`
 /// gives: `xtask` is the tool that checks the crates and depends on none of
@@ -83,39 +208,29 @@ pub fn parse_rows(source: &str) -> Result<Vec<Row>> {
         .split_once("MODELS: &[Row] = &[")
         .context("no MODELS table")?;
     // Terminated by a line that is just `];`, found line-wise rather than as
-    // `"\n];"`: the real tables sit at column zero and a fixture does not, and
-    // a parser that only reads one of those is a parser that passes its tests
-    // and misses the file.
-    let end = rest
-        .lines()
-        .scan(0usize, |at, line| {
-            let start = *at;
-            *at += line.len() + 1;
-            Some((start, line))
-        })
-        .find(|(_, line)| line.trim() == "];")
-        .map(|(at, _)| at)
-        .context("MODELS is not terminated")?;
-    let body = rest.get(..end).unwrap_or_default();
-
+    // `"\n];"`: the real tables sit at column zero and a fixture does not.
+    let mut body = String::new();
+    let mut closed = false;
+    for line in rest.lines() {
+        if line.trim() == "];" {
+            closed = true;
+            break;
+        }
+        body.push_str(line);
+        body.push('\n');
+    }
+    if !closed {
+        anyhow::bail!("MODELS is not terminated");
+    }
     let mut rows = Vec::new();
     for chunk in body.split("Row {").skip(1) {
-        let prefixes: Vec<String> = chunk
-            .split("Match::Prefix(\"")
-            .skip(1)
-            .filter_map(|rest| rest.split_once('"').map(|(name, _)| name.to_string()))
-            .collect();
         let (Some(context), Some(output)) = (number(chunk, "context:"), number(chunk, "output:"))
         else {
-            continue;
+            anyhow::bail!("a MODELS row has no numeric context and output");
         };
-        if prefixes.is_empty() {
-            // A row matched some other way - `Contains`, an exact id. Nothing
-            // to look up by, so nothing to compare.
-            continue;
-        }
+        let patterns = chunk.split("Match::").skip(1).filter_map(pattern).collect();
         rows.push(Row {
-            prefixes,
+            patterns,
             context,
             output,
         });
@@ -124,6 +239,20 @@ pub fn parse_rows(source: &str) -> Result<Vec<Row>> {
         anyhow::bail!("MODELS parsed as empty");
     }
     Ok(rows)
+}
+
+/// The pattern `text` starts with, which is what follows `Match::`.
+fn pattern(text: &str) -> Option<Pattern> {
+    let (kind, rest) = text.split_once('(')?;
+    let (arguments, _) = rest.split_once(')')?;
+    let mut names = arguments.split('"').skip(1).step_by(2).map(str::to_string);
+    let first = names.next()?;
+    match kind {
+        "Prefix" => Some(Pattern::Prefix(first)),
+        "Contains" => Some(Pattern::Contains(first)),
+        "PrefixAnd" => Some(Pattern::PrefixAnd(first, names.next()?)),
+        _ => None,
+    }
 }
 
 /// The number after `field` in `chunk`, with the `1_000` spelling allowed.
@@ -138,243 +267,135 @@ fn number(chunk: &str, field: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// Context windows measured against the route itself, which the vendor's
-/// published figure does not describe: `(label, prefix, context)`.
-///
-/// The Codex route's `GET /models` reports `max_context_window: 872000` for the
-/// gpt-6 and gpt-5.6 models (Plus account, 2026-11-08), where the API publishes
-/// a 922,000 input window. That is the whole window, so the row carries
-/// 872,000 - 128,000 = 744,000 input tokens. Without this entry the weekly
-/// check would report the row as drifted for ever; with it, the check still
-/// speaks the day the row stops matching the measurement.
-const MEASURED: &[(&str, &str, u64)] =
-    &[("codex", "gpt-5.6", 744_000), ("codex", "gpt-6", 744_000)];
+/// The first row that recognises `model`, as the runtime picks it.
+fn resolve<'a>(rows: &'a [Row], model: &str) -> Option<&'a Row> {
+    rows.iter()
+        .find(|row| row.patterns.iter().any(|p| p.hits(model)))
+}
 
-/// Where `rows` disagrees with what the vendor publishes.
+/// Every published model the table `label` sizes wrongly.
 ///
-/// A row is judged against the *most specific* published model it answers
-/// for - the shortest id starting with one of its prefixes - because that is
-/// the model a blueprint naming the prefix will actually reach. A prefix
-/// nothing published matches is skipped rather than reported: this build's
-/// table legitimately carries models the sources have not caught up with, and
-/// the model-list check is the one that speaks to absence.
-pub fn drift(label: &str, rows: &[Row], published: &Windows) -> Vec<String> {
+/// An output cap below the published one is not a finding: it asks for less
+/// than the model allows. A published output cap as large as the input window
+/// is not a cap at all, and is not compared.
+pub fn check(label: &str, rows: &[Row], published: &Windows, totals: &Totals) -> Vec<String> {
+    let accepted = |id: &str, row: &Row| {
+        ACCEPTED.iter().any(|(table, model, context, output, _)| {
+            (*table, *model, *context, *output) == (label, id, row.context, row.output)
+        })
+    };
     let mut report = Vec::new();
-    for row in rows {
-        for prefix in &row.prefixes {
-            let Some((id, (context, output))) = published
-                .iter()
-                .filter(|(id, _)| id.starts_with(prefix.as_str()))
-                .min_by_key(|(id, _)| id.len())
-            else {
-                continue;
-            };
-            let measured = MEASURED
-                .iter()
-                .any(|(l, p, c)| *l == label && *p == prefix && *c == row.context);
-            if row.context != *context && !measured {
-                report.push(format!(
-                    "{label}: '{prefix}' has context {} and {id} publishes {context}",
-                    row.context
-                ));
-            }
-            if row.output != *output {
-                report.push(format!(
-                    "{label}: '{prefix}' has output {} and {id} publishes {output}",
-                    row.output
-                ));
-            }
+    for (id, (context, output)) in published {
+        let Some(row) = resolve(rows, id) else {
+            report.push(format!(
+                "{label}: {id} has no row (published {context} in, {output} out)"
+            ));
+            continue;
+        };
+        let wrong_context = row.context != *context;
+        let wrong_output = output < context && row.output > *output;
+        if (wrong_context || wrong_output) && !accepted(id, row) {
+            report.push(format!(
+                "{label}: {id} is sized {} in, {} out; published {context} in, {output} out",
+                row.context, row.output
+            ));
         }
     }
-    report.sort();
+    for (id, total) in totals {
+        if published.contains_key(id) {
+            continue;
+        }
+        match resolve(rows, id) {
+            None => report.push(format!("{label}: {id} has no row (whole window {total})")),
+            Some(row) if row.context > *total => report.push(format!(
+                "{label}: {id} is sized {} in, over its whole window of {total}",
+                row.context
+            )),
+            Some(_) => {}
+        }
+    }
     report
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// The provider tables checked against their vendor's whole line-up, as
+/// (label, LiteLLM provider, OpenRouter vendor, source).
+///
+/// Gemini sizes by family in code rather than a row table, and Bedrock's
+/// windows are a generated file of their own.
+const TABLES: &[(&str, &str, &str, &str)] = &[
+    (
+        "openai",
+        "openai",
+        "openai",
+        include_str!("../../crates/leviath-providers/src/openai.rs"),
+    ),
+    (
+        "anthropic",
+        "anthropic",
+        "anthropic",
+        include_str!("../../crates/leviath-providers/src/anthropic.rs"),
+    ),
+    (
+        "xai",
+        "xai",
+        "x-ai",
+        include_str!("../../crates/leviath-providers/src/xai/catalog.rs"),
+    ),
+    (
+        "meta",
+        "meta",
+        "meta",
+        include_str!("../../crates/leviath-providers/src/meta.rs"),
+    ),
+];
 
-    fn published(entries: &[(&str, u64, u64)]) -> Windows {
-        entries
-            .iter()
-            .map(|(id, c, o)| ((*id).to_string(), (*c, *o)))
-            .collect()
+/// The Codex table and catalog. The route serves only the ids in its catalog,
+/// so those are what it is checked for.
+const CODEX: &str = include_str!("../../crates/leviath-providers/src/codex/catalog.rs");
+
+/// Every finding across every table, given the two documents.
+pub fn findings(litellm: &str, openrouter: &str) -> Result<Vec<String>> {
+    let mut report = Vec::new();
+    for (label, provider, vendor, source) in TABLES {
+        report.extend(check(
+            label,
+            &parse_rows(source)?,
+            &parse_litellm_windows(litellm, provider)?,
+            &parse_openrouter_totals(openrouter, vendor)?,
+        ));
     }
-
-    const SOURCE: &str = r#"
-        pub(crate) const MODELS: &[Row] = &[
-            Row {
-                matches: &[Match::Prefix("gpt-5.6")],
-                temperature: false,
-                tools: true,
-                context: 922_000,
-                output: 128_000,
-            },
-            Row {
-                matches: &[Match::Prefix("o3"), Match::Prefix("o4")],
-                temperature: false,
-                tools: true,
-                context: 200_000,
-                output: 100_000,
-            },
-        ];
-    "#;
-
-    /// The prefixes and both numbers, with the `1_000` spelling read.
-    #[test]
-    fn the_rows_parse_with_their_prefixes_and_numbers() {
-        let rows = parse_rows(SOURCE).expect("parses");
-        assert_eq!(
-            rows,
-            vec![
-                Row {
-                    prefixes: vec!["gpt-5.6".to_string()],
-                    context: 922_000,
-                    output: 128_000,
-                },
-                Row {
-                    prefixes: vec!["o3".to_string(), "o4".to_string()],
-                    context: 200_000,
-                    output: 100_000,
-                },
-            ]
-        );
-    }
-
-    /// A file that does not hold what this expects fails loudly rather than
-    /// reporting a clean table it never read.
-    #[test]
-    fn a_table_it_cannot_read_is_an_error() {
-        for source in [
-            "nothing here",
-            "MODELS: &[Row] = &[",
-            "MODELS: &[Row] = &[\n];",
-        ] {
-            assert!(parse_rows(source).is_err(), "{source}");
-        }
-    }
-
-    /// A row matched some way other than a prefix has nothing to look up by,
-    /// so it is skipped rather than guessed at.
-    #[test]
-    fn a_row_with_no_prefix_is_skipped() {
-        let source = r#"
-            pub(crate) const MODELS: &[Row] = &[
-                Row {
-                    matches: &[Match::Contains("codex-spark")],
-                    context: 128_000,
-                    output: 32_000,
-                },
-                Row {
-                    matches: &[Match::Prefix("gpt-5.6")],
-                    context: 922_000,
-                    output: 128_000,
-                },
-            ];
-        "#;
-        let rows = parse_rows(source).expect("parses");
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].prefixes, ["gpt-5.6"]);
-    }
-
-    /// A table that matches what is published says nothing.
-    #[test]
-    fn a_current_table_reports_nothing() {
-        let rows = parse_rows(SOURCE).expect("parses");
-        let published = published(&[("gpt-5.6", 922_000, 128_000), ("o3", 200_000, 100_000)]);
-        assert!(drift("openai", &rows, &published).is_empty());
-    }
-
-    /// The bug this exists for: a window smaller than the model's, which
-    /// nothing fails on and which sizes every region for a fraction of the
-    /// run's real budget.
-    #[test]
-    fn a_window_smaller_than_the_published_one_is_reported() {
-        let rows = vec![Row {
-            prefixes: vec!["gpt-5.6".to_string()],
-            context: 400_000,
-            output: 128_000,
-        }];
-        let report = drift(
-            "codex",
-            &rows,
-            &published(&[("gpt-5.6-sol", 922_000, 128_000)]),
-        );
-        assert_eq!(report.len(), 1, "{report:?}");
-        assert!(report[0].contains("context 400000"), "{report:?}");
-        assert!(report[0].contains("922000"), "{report:?}");
-    }
-
-    /// A window measured against the route is not reported against the
-    /// published one, but only for the label and the number it was measured
-    /// at: the same prefix on another provider, or at another number, still is.
-    #[test]
-    fn a_measured_window_is_an_exception_only_where_it_was_measured() {
-        let rows = vec![Row {
-            prefixes: vec!["gpt-6".to_string()],
-            context: 744_000,
-            output: 128_000,
-        }];
-        let sources = published(&[("gpt-6-sol", 922_000, 128_000)]);
-        assert!(drift("codex", &rows, &sources).is_empty());
-        assert_eq!(drift("openai", &rows, &sources).len(), 1);
-
-        let moved = vec![Row {
-            context: 700_000,
-            ..rows.into_iter().next().expect("one row")
-        }];
-        assert_eq!(drift("codex", &moved, &sources).len(), 1);
-    }
-
-    /// The output cap is checked too, and separately: the two are different
-    /// numbers with different consequences.
-    #[test]
-    fn a_wrong_output_cap_is_reported_on_its_own() {
-        let rows = vec![Row {
-            prefixes: vec!["gpt-5.6".to_string()],
-            context: 922_000,
-            output: 32_000,
-        }];
-        let report = drift("codex", &rows, &published(&[("gpt-5.6", 922_000, 128_000)]));
-        assert_eq!(report.len(), 1, "{report:?}");
-        assert!(report[0].contains("output 32000"), "{report:?}");
-    }
-
-    /// Judged against the *most specific* published id the prefix reaches,
-    /// because that is the model a blueprint naming it lands on.
-    #[test]
-    fn the_shortest_published_match_is_the_one_compared() {
-        let rows = vec![Row {
-            prefixes: vec!["gpt-5.6".to_string()],
-            context: 922_000,
-            output: 128_000,
-        }];
-        // `gpt-5.6` itself is the shortest, so the odd variant beside it does
-        // not drag the comparison.
-        let published = published(&[
-            ("gpt-5.6", 922_000, 128_000),
-            ("gpt-5.6-cyber", 400_000, 128_000),
-        ]);
-        assert!(drift("openai", &rows, &published).is_empty());
-    }
-
-    /// A prefix nothing published matches is silence, not a finding. This
-    /// build carries models the sources have not caught up with, and absence
-    /// is the model-list check's question rather than this one's.
-    #[test]
-    fn a_prefix_nothing_publishes_is_not_reported() {
-        let rows = vec![Row {
-            prefixes: vec!["gpt-6".to_string()],
-            context: 1,
-            output: 1,
-        }];
-        assert!(
-            drift(
-                "openai",
-                &rows,
-                &published(&[("gpt-5.6", 922_000, 128_000)])
-            )
-            .is_empty()
-        );
-    }
+    let openai = parse_litellm_windows(litellm, "openai")?;
+    let served = codex_catalog::catalog_ids(CODEX)?;
+    let published = served
+        .iter()
+        .filter_map(|id| Some((id.clone(), *openai.get(id)?)))
+        .collect();
+    report.extend(check(
+        "codex",
+        &parse_rows(CODEX)?,
+        &published,
+        &Totals::new(),
+    ));
+    Ok(report)
 }
+
+/// Fetch both sources and fail if any table sizes a published model wrongly.
+pub fn run_with(fetch: Fetch, litellm_url: &str, openrouter_url: &str) -> Result<()> {
+    let report = findings(&fetch(litellm_url)?, &fetch(openrouter_url)?)?;
+    for line in &report {
+        println!("{line}");
+    }
+    if !report.is_empty() {
+        anyhow::bail!(
+            "{} model(s) sized wrongly; fix the provider's MODELS table, or add the \
+             difference to ACCEPTED in xtask/src/model_windows.rs with its reason",
+            report.len()
+        );
+    }
+    println!("windows: every published model is sized as published");
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "model_windows_tests.rs"]
+mod tests;

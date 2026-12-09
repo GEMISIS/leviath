@@ -124,6 +124,10 @@ fn mode_parses_write_check_and_rejects_the_rest() {
         PricesMode::parse(&["--check".to_owned()]).unwrap(),
         PricesMode::Check
     );
+    assert_eq!(
+        PricesMode::parse(&["--windows".to_owned()]).unwrap(),
+        PricesMode::Windows
+    );
     let err = PricesMode::parse(&["--force".to_owned()]).unwrap_err();
     assert!(err.to_string().contains("--force"));
 }
